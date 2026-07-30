@@ -1,1 +1,297 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSE Field Inspection</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  :root{ --bg:#EEF1F4; --navy:#1C2B36; --amber:#F2A900; --pass:#2E7D46; --fail:#C0392B; --na:#8A94A0; --card:#fff; --border:#D7DCE1; --text:#1C2B36; }
+  [data-theme="dark"]{ --bg:#12181D; --card:#1C2530; --border:#2C3946; --text:#EAEFF3; }
+  * { box-sizing:border-box; } body{ margin:0; font-family:Inter,sans-serif; background:var(--bg); color:var(--text); }
+  #root{ max-width:480px; margin:0 auto; min-height:100vh; padding-bottom:90px; }
+  .card{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:12px; }
+  input,select,textarea{ width:100%; padding:11px; border:1px solid var(--border); border-radius:8px; margin-bottom:12px; background:var(--card); color:var(--text); }
+  .action-bar{ position:fixed; bottom:0; left:0; right:0; max-width:480px; margin:0 auto; background:var(--card); border-top:1px solid var(--border); padding:12px 16px; display:flex; gap:9px; }
+  .btn{ flex:1; padding:13px; border-radius:8px; border:none; font-weight:700; cursor:pointer; }
+  .btn-primary{ background:var(--amber); color:var(--navy); }
+  .btn-secondary{ background:var(--border); color:var(--text); }
+  .status-btn{ flex:1; padding:9px; border-radius:8px; border:2px solid var(--border); background:var(--card); font-weight:600; cursor:pointer; }
+  .offline-badge{ background:#C0392B; color:#fff; text-align:center; padding:6px; font-size:12px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
 
+/* ⚠ Đổi thành URL /exec thật sau khi Deploy Web App */
+const APP_SCRIPT_URL = window.APP_SCRIPT_URL || 'https://docs.google.com/document/d/1oSgpEKXJLyjNb7-EFdKQzmvc_QIiAGYNn1FyF6LB7Wc/exec';
+
+function useMasterData() {
+  const [data, setData] = useState(null);
+  const [offline, setOffline] = useState(false);
+  useEffect(() => {
+    fetch(`${APP_SCRIPT_URL}?action=getMasterData`)
+      .then(r => r.json())
+      .then(d => { setData(d); localStorage.setItem('masterData', JSON.stringify(d)); })
+      .catch(() => {
+        const cached = localStorage.getItem('masterData');
+        if (cached) { setData(JSON.parse(cached)); setOffline(true); }
+      });
+  }, []);
+  return { data, offline };
+}
+
+/* Gửi payload dạng text/plain để tránh CORS preflight; nếu lỗi mạng thì xếp hàng chờ trong localStorage */
+function submitInspection(payload, onDone) {
+  fetch(APP_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'submitInspection', data: payload })
+  })
+    .then(r => r.json())
+    .then(res => onDone(res))
+    .catch(() => {
+      const queue = JSON.parse(localStorage.getItem('pendingQueue') || '[]');
+      queue.push(payload);
+      localStorage.setItem('pendingQueue', JSON.stringify(queue));
+      onDone({ success: true, queued: true });
+    });
+}
+
+function trySyncQueue() {
+  const queue = JSON.parse(localStorage.getItem('pendingQueue') || '[]');
+  if (queue.length === 0) return;
+  const remaining = [];
+  queue.forEach(function (item) {
+    fetch(APP_SCRIPT_URL, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'submitInspection', data: item })
+    }).catch(() => remaining.push(item));
+  });
+  localStorage.setItem('pendingQueue', JSON.stringify(remaining));
+}
+
+function SignaturePad({ onChange }) {
+  const canvasRef = useRef(null);
+  const drawing = useRef(false);
+  useEffect(() => {
+    const c = canvasRef.current, ctx = c.getContext('2d');
+    ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.strokeStyle = getComputedStyle(document.body).getPropertyValue('--text');
+    const pos = e => { const r = c.getBoundingClientRect(); const t = e.touches ? e.touches[0] : e; return { x: t.clientX-r.left, y: t.clientY-r.top }; };
+    const start = e => { drawing.current = true; const p = pos(e); ctx.beginPath(); ctx.moveTo(p.x,p.y); e.preventDefault(); };
+    const move = e => { if (!drawing.current) return; const p = pos(e); ctx.lineTo(p.x,p.y); ctx.stroke(); onChange(c.toDataURL()); e.preventDefault(); };
+    const end = () => drawing.current = false;
+    c.addEventListener('mousedown', start); c.addEventListener('mousemove', move); window.addEventListener('mouseup', end);
+    c.addEventListener('touchstart', start); c.addEventListener('touchmove', move); c.addEventListener('touchend', end);
+  }, []);
+  const clear = () => { const c = canvasRef.current; c.getContext('2d').clearRect(0,0,c.width,c.height); onChange(''); };
+  return (
+    <div>
+      <canvas ref={canvasRef} width="326" height="150" style={{border:'2px dashed var(--border)', borderRadius:10, width:'100%', background:'#fff'}}></canvas>
+      <button className="btn btn-secondary" style={{marginTop:8}} onClick={clear}>Xóa & ký lại</button>
+    </div>
+  );
+}
+
+function App() {
+  const { data, offline } = useMasterData();
+  const [theme, setTheme] = useState('light');
+  const [step, setStep] = useState(1);
+  const params = new URLSearchParams(window.location.search);
+
+  const [form, setForm] = useState({
+    projectId: params.get('projectId') || '', areaId: params.get('areaId') || '',
+    contractorId: '', topicId: '',
+    inspectorName: '', inspectorPosition: '', workPermitNo: '', workDescription: '', workGroupLeader: '',
+    inspecteeName: '', signature: ''
+  });
+  const [findings, setFindings] = useState([]); // {itemId, itemContent, status, riskLevel, comment, deadline, imageBase64, assignedTo}
+  const [result, setResult] = useState(null);
+
+  useEffect(() => { document.body.setAttribute('data-theme', theme); }, [theme]);
+  useEffect(() => { window.addEventListener('online', trySyncQueue); trySyncQueue(); }, []);
+
+  if (!data) return <div style={{padding:20}}>Đang tải dữ liệu...</div>;
+
+  const areasOfProject = data.areas.filter(a => a.ProjectID === form.projectId);
+  const itemsOfTopic = (() => {
+    const groupIds = data.groups.filter(g => g.TopicID === form.topicId).map(g => g.GroupID);
+    return data.items.filter(i => groupIds.indexOf(i.GroupID) > -1);
+  })();
+
+  function loadChecklist() {
+    setFindings(itemsOfTopic.map(it => ({
+      itemId: it.ItemID, itemContent: it.ItemContent, refImage: it.ReferenceImageURL,
+      status: '', riskLevel: it.DefaultRiskLevel, comment: '', deadline: '', imageBase64: '', assignedTo: ''
+    })));
+  }
+
+  function updateFinding(idx, field, value) {
+    setFindings(prev => prev.map((f,i) => i===idx ? {...f, [field]: value} : f));
+  }
+
+  function handleSubmit() {
+    submitInspection({ ...form, findings }, (res) => setResult(res));
+  }
+
+  const pass = findings.filter(f=>f.status==='Đạt').length;
+  const fail = findings.filter(f=>f.status==='Không đạt').length;
+  const na = findings.filter(f=>f.status==='Không áp dụng').length;
+
+  if (result) {
+    return (
+      <div style={{textAlign:'center', padding:'60px 20px'}}>
+        <div style={{fontSize:46}}>✅</div>
+        <h2>{result.queued ? 'Đã lưu, sẽ gửi khi có mạng' : 'Đã gửi kiểm tra thành công'}</h2>
+        <p>Đạt: {pass} · Không đạt: {fail} · N/A: {na}</p>
+        <button className="btn btn-primary" onClick={()=>window.location.reload()}>Kiểm tra mục khác</button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {offline && <div className="offline-badge">Đang dùng dữ liệu offline — sẽ đồng bộ khi có mạng</div>}
+      <div style={{background:'var(--navy)', color:'#fff', padding:'14px 16px'}}>
+        <div style={{display:'flex', justifyContent:'space-between'}}>
+          <b>Bước {step} / 6</b>
+          <span onClick={()=>setTheme(theme==='light'?'dark':'light')} style={{cursor:'pointer'}}>{theme==='light' ? '🌙' : '☀️'}</span>
+        </div>
+      </div>
+
+      <div style={{padding:16}}>
+        {step === 1 && (
+          <div className="card">
+            <label>Dự án</label>
+            <select value={form.projectId} onChange={e=>setForm({...form, projectId:e.target.value, areaId:''})}>
+              <option value="">-- Chọn dự án --</option>
+              {data.projects.map(p => <option key={p.ProjectID} value={p.ProjectID}>{p.ProjectName}</option>)}
+            </select>
+            <label>Khu vực</label>
+            <select value={form.areaId} onChange={e=>setForm({...form, areaId:e.target.value})}>
+              <option value="">-- Chọn khu vực --</option>
+              {areasOfProject.map(a => <option key={a.AreaID} value={a.AreaID}>{a.AreaName}</option>)}
+            </select>
+            <label>Nhà thầu</label>
+            <select value={form.contractorId} onChange={e=>setForm({...form, contractorId:e.target.value})}>
+              <option value="">-- Chọn nhà thầu --</option>
+              {data.contractors.map(c => <option key={c.ContractorID} value={c.ContractorID}>{c.ContractorName}</option>)}
+            </select>
+            <label>Người kiểm tra</label>
+            <input value={form.inspectorName} onChange={e=>setForm({...form, inspectorName:e.target.value})} />
+            <label>Chức vụ</label>
+            <input value={form.inspectorPosition} onChange={e=>setForm({...form, inspectorPosition:e.target.value})} />
+            <label>Nhóm công tác do … phụ trách</label>
+            <input value={form.workGroupLeader} onChange={e=>setForm({...form, workGroupLeader:e.target.value})} />
+            <label>PCT/LCT số</label>
+            <input value={form.workPermitNo} onChange={e=>setForm({...form, workPermitNo:e.target.value})} />
+            <label>Nội dung công việc</label>
+            <textarea value={form.workDescription} onChange={e=>setForm({...form, workDescription:e.target.value})}></textarea>
+          </div>
+        )}
+
+        {step === 2 && (
+          <div className="card">
+            <label>Chuyên đề kiểm tra</label>
+            {data.topics.map(t => (
+              <div key={t.TopicID} onClick={()=>setForm({...form, topicId:t.TopicID})}
+                   style={{padding:12, border: form.topicId===t.TopicID ? '2px solid var(--amber)' : '1px solid var(--border)', borderRadius:8, marginBottom:8, cursor:'pointer'}}>
+                {t.TopicName}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {step === 3 && findings.map((f, idx) => (
+          <div className="card" key={f.itemId}>
+            <b>{idx+1}. {f.itemContent}</b>
+            {f.refImage && <img src={f.refImage} style={{width:'100%', borderRadius:8, margin:'8px 0'}} />}
+            <div style={{display:'flex', gap:7, margin:'8px 0'}}>
+              {['Đạt','Không đạt','Không áp dụng'].map(v => (
+                <div key={v} className="status-btn"
+                     style={{background: f.status===v ? (v==='Đạt'?'var(--pass)':v==='Không đạt'?'var(--fail)':'var(--na)') : 'var(--card)',
+                             color: f.status===v ? '#fff' : 'var(--text)'}}
+                     onClick={()=>updateFinding(idx,'status',v)}>{v}</div>
+              ))}
+            </div>
+            {f.status === 'Không đạt' && (
+              <div>
+                <label>Mức độ nghiêm trọng</label>
+                <select value={f.riskLevel} onChange={e=>updateFinding(idx,'riskLevel',e.target.value)}>
+                  <option>Nhẹ</option><option>Trung bình</option><option>Nghiêm trọng</option>
+                  <option>Rất nghiêm trọng</option>
+                </select>
+                <label>Mô tả vi phạm</label>
+                <textarea onChange={e=>updateFinding(idx,'comment',e.target.value)}></textarea>
+                <label>Người phụ trách khắc phục</label>
+                <select onChange={e=>updateFinding(idx,'assignedTo',e.target.value)}>
+                  <option value="">-- Chọn --</option>
+                  {data.employees.map(emp => <option key={emp.EmployeeID} value={emp.EmployeeID}>{emp.FullName}</option>)}
+                </select>
+                <label>Thời hạn khắc phục</label>
+                <input type="date" onChange={e=>updateFinding(idx,'deadline',e.target.value)} />
+                <label>Ảnh chụp hiện trường</label>
+                <input type="file" accept="image/*" capture="environment" onChange={e=>{
+                  const file = e.target.files[0]; if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = ev => updateFinding(idx,'imageBase64', ev.target.result);
+                  reader.readAsDataURL(file);
+                }} />
+              </div>
+            )}
+          </div>
+        ))}
+
+        {step === 4 && (
+          <div className="card">
+            <p>Đạt: <b>{pass}</b> · Không đạt: <b style={{color:'var(--fail)'}}>{fail}</b> · N/A: <b>{na}</b></p>
+            {findings.filter(f=>f.riskLevel==='Rất nghiêm trọng' && f.status==='Không đạt').length > 0 &&
+              <p style={{color:'var(--fail)', fontWeight:700}}>⚠ Có mục Rất nghiêm trọng — sẽ báo động khẩn ngay sau khi gửi.</p>}
+          </div>
+        )}
+
+        {step === 5 && (
+          <div className="card">
+            <label>Người được kiểm tra (đại diện khu vực)</label>
+            <input value={form.inspecteeName} onChange={e=>setForm({...form, inspecteeName:e.target.value})} />
+            <label>Ký xác nhận</label>
+            <SignaturePad onChange={sig => setForm({...form, signature: sig})} />
+          </div>
+        )}
+
+        {step === 6 && (
+          <div className="card">
+            <h3>Xem trước Báo cáo</h3>
+            <p><b>Dự án / Khu vực:</b> {form.projectId} / {form.areaId}</p>
+            <p><b>PCT/LCT:</b> {form.workPermitNo}</p>
+            <p><b>Người kiểm tra:</b> {form.inspectorName} ({form.inspectorPosition})</p>
+            <p><b>Kết quả:</b> Đạt {pass} · Không đạt {fail} · N/A {na}</p>
+            {form.signature && <img src={form.signature} style={{maxWidth:'60%', border:'1px solid var(--border)', borderRadius:6}} />}
+          </div>
+        )}
+      </div>
+
+      <div className="action-bar">
+        <button className="btn btn-secondary" disabled={step===1} onClick={()=>setStep(step-1)}>Quay lại</button>
+        <button className="btn btn-primary" onClick={() => {
+          if (step===1 && (!form.projectId||!form.areaId||!form.inspectorName)) { alert('Vui lòng điền đủ Dự án, Khu vực, Người kiểm tra.'); return; }
+          if (step===2 && !form.topicId) { alert('Vui lòng chọn Chuyên đề.'); return; }
+          if (step===2) loadChecklist();
+          if (step===3 && findings.some(f=>!f.status)) { alert('Còn mục chưa chọn trạng thái.'); return; }
+          if (step===5 && (!form.inspecteeName || !form.signature)) { alert('Vui lòng nhập tên và ký xác nhận.'); return; }
+          if (step===6) { handleSubmit(); return; }
+          setStep(step+1);
+        }}>{step===6 ? 'Gửi báo cáo kiểm tra' : 'Tiếp tục'}</button>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
