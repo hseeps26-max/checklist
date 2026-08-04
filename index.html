@@ -178,7 +178,7 @@ function App() {
             </select>
             <label>Đơn vị được kiểm tra</label>
             <select value={form.contractorId} onChange={e=>setForm({...form, contractorId:e.target.value})}>
-              <option value="">-- Chọn nhà thầu --</option>
+              <option value="">-- Chọn đơn vị --</option>
               {data.contractors.map(c => <option key={c.ContractorID} value={c.ContractorID}>{c.ContractorName}</option>)}
             </select>
             <label>Người kiểm tra</label>
